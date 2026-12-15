@@ -99,6 +99,26 @@
         color: #333;
       }
 
+      /* Baris bulan yang belum bayar */
+      tr.baris-nunggak td {
+        background: #fdecea;
+      }
+      tr.baris-bulan-ini td {
+        background: #fff6e0;
+      }
+      .tag-nunggak {
+        color: #e74c3c;
+        font-weight: bold;
+      }
+      .tag-bulan-ini {
+        color: #e67e22;
+        font-weight: bold;
+      }
+      .nama-bulan {
+        font-weight: 600;
+        white-space: nowrap;
+      }
+
       #loading {
         display: none;
         text-align: center;
@@ -207,6 +227,10 @@
         table {
           font-size: 13px;
         }
+        th,
+        td {
+          padding: 8px 6px;
+        }
         input,
         button {
           font-size: 16px;
@@ -255,6 +279,10 @@
             <p><strong>Total Bayar:</strong> <span id="total"></span></p>
             <p><strong>Sisa:</strong> <span id="sisa"></span></p>
             <p><strong>Status:</strong> <span id="status"></span></p>
+            <p>
+              <strong>Bulan Belum Bayar:</strong>
+              <span id="jumlah-nunggak"></span>
+            </p>
           </div>
 
           <h3>Rincian Pembayaran</h3>
@@ -262,6 +290,7 @@
             <table>
               <thead>
                 <tr>
+                  <th>Bulan</th>
                   <th>Tanggal</th>
                   <th>Jenis</th>
                   <th>Nominal</th>
@@ -291,7 +320,135 @@
 
       function formatTanggal(tanggal) {
         if (!tanggal) return "-";
-        return new Date(tanggal).toLocaleDateString("id-ID");
+        var d = parseTanggal(tanggal);
+        if (!d) return "-";
+        return d.toLocaleDateString("id-ID");
+      }
+
+      // ── PARSER TANGGAL (aman untuk ISO, dd-MMM-yyyy, dd/mm/yyyy) ──
+      var NAMA_BULAN_PENDEK = {
+        jan: 0,
+        feb: 1,
+        mar: 2,
+        apr: 3,
+        mei: 4,
+        may: 4,
+        jun: 5,
+        jul: 6,
+        agu: 7,
+        agt: 7,
+        aug: 7,
+        sep: 8,
+        okt: 9,
+        oct: 9,
+        nov: 10,
+        des: 11,
+        dec: 11,
+      };
+
+      function parseTanggal(nilai) {
+        if (!nilai) return null;
+        if (nilai instanceof Date) return isNaN(nilai) ? null : nilai;
+
+        var s = String(nilai).trim();
+
+        // dd-MMM-yyyy  (mis. 15-Nov-2026)
+        var m = s.match(/^(\d{1,2})[-\s\/]([A-Za-z]{3,})[-\s\/](\d{4})$/);
+        if (m) {
+          var bln = NAMA_BULAN_PENDEK[m[2].slice(0, 3).toLowerCase()];
+          if (bln !== undefined) return new Date(+m[3], bln, +m[1]);
+        }
+
+        // dd/mm/yyyy atau dd-mm-yyyy
+        m = s.match(/^(\d{1,2})[\/-](\d{1,2})[\/-](\d{4})$/);
+        if (m) return new Date(+m[3], +m[2] - 1, +m[1]);
+
+        // ISO atau format lain yang dikenali browser
+        var d = new Date(s);
+        return isNaN(d) ? null : d;
+      }
+
+      function kunciBulan(d) {
+        return (
+          d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0")
+        );
+      }
+
+      function namaBulan(d) {
+        return d.toLocaleDateString("id-ID", {
+          month: "long",
+          year: "numeric",
+        });
+      }
+
+      // ── BUAT DAFTAR PER BULAN (bayar maupun tidak) ──────────────
+      // Mulai dari data.tgl_mulai (kalau ada), kalau tidak pakai
+      // pembayaran paling awal. Kalau sudah lunas, berhenti di
+      // bulan pembayaran terakhir; kalau belum, sampai bulan ini.
+      function buatRincianBulanan(rincian, tglMulai, lunas) {
+        var bayar = [];
+        var tanpaTanggal = [];
+
+        (rincian || []).forEach(function (r) {
+          var d = parseTanggal(r.tanggal);
+          if (d) bayar.push({ item: r, d: d });
+          else tanpaTanggal.push(r);
+        });
+
+        var awal = parseTanggal(tglMulai);
+        if (!awal && bayar.length) {
+          awal = new Date(
+            Math.min.apply(
+              null,
+              bayar.map(function (x) {
+                return x.d;
+              }),
+            ),
+          );
+        }
+
+        var hasil = [];
+        if (awal) {
+          var sekarang = new Date();
+          var akhir = sekarang;
+          if (lunas && bayar.length) {
+            akhir = new Date(
+              Math.max.apply(
+                null,
+                bayar.map(function (x) {
+                  return x.d;
+                }),
+              ),
+            );
+          }
+
+          var perBulan = {};
+          bayar.forEach(function (x) {
+            var k = kunciBulan(x.d);
+            (perBulan[k] = perBulan[k] || []).push(x);
+          });
+
+          var cur = new Date(awal.getFullYear(), awal.getMonth(), 1);
+          var batas = new Date(akhir.getFullYear(), akhir.getMonth(), 1);
+          var kunciSekarang = kunciBulan(sekarang);
+
+          while (cur <= batas) {
+            var key = kunciBulan(cur);
+            var daftar = (perBulan[key] || []).sort(function (a, b) {
+              return a.d - b.d;
+            });
+            hasil.push({
+              label: namaBulan(cur),
+              items: daftar.map(function (x) {
+                return x.item;
+              }),
+              bulanIni: key === kunciSekarang,
+            });
+            cur.setMonth(cur.getMonth() + 1);
+          }
+        }
+
+        return { bulanan: hasil, tanpaTanggal: tanpaTanggal };
       }
 
       function cariData() {
@@ -338,8 +495,9 @@
             );
             document.getElementById("sisa").innerText = formatRupiah(data.sisa);
 
+            var lunas = Number(data.sisa) === 0;
             var statusEl = document.getElementById("status");
-            if (Number(data.sisa) === 0) {
+            if (lunas) {
               statusEl.innerText = "LUNAS";
               statusEl.className = "lunas";
             } else {
@@ -347,21 +505,92 @@
               statusEl.className = "belum";
             }
 
+            // ── Rincian per bulan ──
+            var rb = buatRincianBulanan(
+              data.rincian_pembayaran,
+              data.tgl_mulai,
+              lunas,
+            );
+
             var rincianHTML = "";
-            if (data.rincian_pembayaran && data.rincian_pembayaran.length > 0) {
-              data.rincian_pembayaran.forEach(function (item) {
-                rincianHTML += `
-                  <tr>
-                    <td>${formatTanggal(item.tanggal)}</td>
-                    <td>${item.jenis || "-"}</td>
-                    <td>${formatRupiah(item.nominal)}</td>
-                  </tr>`;
-              });
-            } else {
-              rincianHTML = `<tr><td colspan="3">Belum ada pembayaran</td></tr>`;
+            var jumlahNunggak = 0;
+
+            rb.bulanan.forEach(function (b) {
+              if (b.items.length === 0) {
+                if (b.bulanIni) {
+                  rincianHTML +=
+                    '<tr class="baris-bulan-ini">' +
+                    '<td class="nama-bulan">' +
+                    b.label +
+                    "</td>" +
+                    '<td colspan="3" class="tag-bulan-ini">⏳ Belum bayar bulan ini</td>' +
+                    "</tr>";
+                } else {
+                  jumlahNunggak++;
+                  rincianHTML +=
+                    '<tr class="baris-nunggak">' +
+                    '<td class="nama-bulan">' +
+                    b.label +
+                    "</td>" +
+                    '<td colspan="3" class="tag-nunggak">❌ Belum bayar</td>' +
+                    "</tr>";
+                }
+              } else {
+                b.items.forEach(function (item, i) {
+                  rincianHTML += "<tr>";
+                  if (i === 0) {
+                    rincianHTML +=
+                      '<td class="nama-bulan" rowspan="' +
+                      b.items.length +
+                      '">' +
+                      b.label +
+                      "</td>";
+                  }
+                  rincianHTML +=
+                    "<td>" +
+                    formatTanggal(item.tanggal) +
+                    "</td>" +
+                    "<td>" +
+                    (item.jenis || "-") +
+                    "</td>" +
+                    "<td>" +
+                    formatRupiah(item.nominal) +
+                    "</td>" +
+                    "</tr>";
+                });
+              }
+            });
+
+            // Pembayaran yang tanggalnya kosong/tidak terbaca
+            rb.tanpaTanggal.forEach(function (item) {
+              rincianHTML +=
+                "<tr>" +
+                '<td class="nama-bulan">-</td>' +
+                "<td>-</td>" +
+                "<td>" +
+                (item.jenis || "-") +
+                "</td>" +
+                "<td>" +
+                formatRupiah(item.nominal) +
+                "</td>" +
+                "</tr>";
+            });
+
+            if (!rincianHTML) {
+              rincianHTML =
+                '<tr><td colspan="4">Belum ada pembayaran</td></tr>';
             }
 
             document.getElementById("rincian").innerHTML = rincianHTML;
+
+            var nunggakEl = document.getElementById("jumlah-nunggak");
+            if (jumlahNunggak > 0) {
+              nunggakEl.innerText = jumlahNunggak + " bulan";
+              nunggakEl.className = "belum";
+            } else {
+              nunggakEl.innerText = "-";
+              nunggakEl.className = "lunas";
+            }
 
             // Isi kode di header screenshot
             document.getElementById("kode-tampil").innerText =
